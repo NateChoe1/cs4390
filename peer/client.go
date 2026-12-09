@@ -118,6 +118,11 @@ func peerFile(config PeerConfig, file string, root *os.Root) error {
 			}
 		}
 
+		if len(peersWithChunk) == 0 {
+			time.Sleep(time.Second)
+			continue
+		}
+
 		chosenPeer := rand.Intn(len(peersWithChunk))
 
 		data, err := DownloadChunk(peersWithChunk[chosenPeer], file, blockStart, blockEnd)
