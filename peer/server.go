@@ -9,6 +9,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"encoding/json"
+	"errors"
+	"time"
 )
 
 // listen for connections from other peers
@@ -50,6 +53,12 @@ func handleConnection(conn net.Conn, sharedFolder string) {
 	// close the connection when this function exits/returns
 	defer conn.Close()
 
+	// allow at most 10 seconds for this connection's reads and writes
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		fmt.Println("Set connection deadline:", err)
+		return
+	}
+
 	// get the address of the peer that is trying to connect
 	fmt.Println("connection from: ", conn.RemoteAddr())
 
@@ -86,6 +95,14 @@ func handleConnection(conn net.Conn, sharedFolder string) {
 	// separate and convert the fields to the correct type (string for filename and int64 for start and end bytes)
 	filename := fields[1]
 
+	// accept plain filenames only and prevent sharing progress metadata
+	if filename == "." || filename == ".." ||
+		strings.ContainsAny(filename, "/\\") ||
+		strings.HasSuffix(filename, ".progress.json") ||
+		strings.HasPrefix(filename, ".progress-") {
+		sendInvalid(conn)
+		return
+	}
 	// ParseInt converts the first argument into an integer from a string; the integer must be base 10 (the second argument) and fit a 64 bit integer (the second argument)
 	start, startErr := strconv.ParseInt(fields[2], 10, 64)
 	end, endErr := strconv.ParseInt(fields[3], 10, 64)
@@ -121,6 +138,66 @@ func handleConnection(conn net.Conn, sharedFolder string) {
 
 	// close file at the end of the function
 	defer file.Close()
+
+	// look for the progress record belonging to this shared file
+	progressFile, progressErr := root.Open(filename + ".progress.json")
+
+	if progressErr == nil {
+		// read the record without allowing an unlimited amount of metadata
+		var progress DownloadProgress
+		decodeErr := json.NewDecoder(
+			io.LimitReader(progressFile, 16*1024*1024),
+		).Decode(&progress)
+
+		// close the progress file after reading its contents
+		closeErr := progressFile.Close()
+		if decodeErr != nil || closeErr != nil {
+			fmt.Println("Could not read download progress")
+			sendInvalid(conn)
+			return
+		}
+
+		// check the metadata before using it to calculate chunk indexes
+		if progress.Filename != filename ||
+			progress.Filesize < 0 ||
+			progress.ChunkSize != 1024 {
+			sendInvalid(conn)
+			return
+		}
+
+		// calculate the number of flags required for this file
+		expectedChunks := progress.Filesize / progress.ChunkSize
+		if progress.Filesize%progress.ChunkSize != 0 {
+			expectedChunks++
+		}
+
+		// reject a damaged record or a request beyond the expected file size
+		if int64(len(progress.Completed)) != expectedChunks ||
+			end > progress.Filesize {
+			sendInvalid(conn)
+			return
+		}
+
+		// find every chunk touched by the requested byte range
+		firstChunk := start / progress.ChunkSize
+		lastChunk := (end - 1) / progress.ChunkSize
+
+		// only serve the request if all covered chunks finished downloading
+		for index := firstChunk; index <= lastChunk; index++ {
+			if !progress.Completed[int(index)] {
+				sendInvalid(conn)
+				return
+			}
+		}
+	} else if !errors.Is(progressErr, os.ErrNotExist) {
+		// reject unreadable progress records instead of assuming completion
+		fmt.Println("Open download progress:", progressErr)
+		sendInvalid(conn)
+		return
+	}
+
+	// without a progress record, treat the file as a manually supplied seed
+	// incomplete downloads must always retain their progress record
 
 	// make a buffer chunk large enough (dynamic allocation) to hold the requested file chunk (size = end-start)
 	// the elements of the chunk are bytes
