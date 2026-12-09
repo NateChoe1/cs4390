@@ -5,7 +5,6 @@ import (
 	"bufio"
 	"crypto/md5"
 	"cs4390/tracker"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -16,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"errors"
+	"unicode"
 )
 
 func StartClient(config PeerConfig) error {
@@ -57,10 +58,11 @@ func peerFile(config PeerConfig, file string, root *os.Root) error {
 		log.Fatal(err)
 	}
 
-	writer, err := root.OpenFile(file, os.O_WRONLY|os.O_CREATE, 0o644)
+	writer, err := root.OpenFile(file, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer writer.Close()
 
 	// the file does not exist, i.e. we don't have it
 	flen := trackerFile.Size
@@ -80,7 +82,7 @@ func peerFile(config PeerConfig, file string, root *os.Root) error {
 
 	for {
 		if start <= 0 && end >= flen {
-			return nil
+			break
 		}
 
 		if time.Since(lastRefresh) >= 5*time.Second {
@@ -139,6 +141,24 @@ func peerFile(config PeerConfig, file string, root *os.Root) error {
 
 		updateTracker(config, file, start, end)
 	}
+
+	// we've received the full file, verify md5
+	cannotVerify := errors.New("Failed to verify MD5 hash")
+
+	h := md5.New()
+	writer.Seek(0, io.SeekStart)
+	if _, err := io.Copy(h, writer); err != nil {
+		fmt.Println("failed to read file")
+		return cannotVerify
+	}
+	receivedMd5 := fmt.Sprintf("%x", h.Sum(nil))
+	for i := 0; i < len(receivedMd5); i += 1 {
+		if byte(unicode.ToLower(rune(receivedMd5[i]))) !=
+		   byte(unicode.ToLower(rune(trackerFile.MD5[i]))) {
+			return cannotVerify
+		}
+	}
+	return nil
 }
 
 func getTracker(trackerAddr string, file string) (*tracker.Tracker, error) {
@@ -171,25 +191,19 @@ func makeTracker(tracker string, file string, root *os.Root, config PeerConfig) 
 		return err
 	}
 
-	var sum []byte
-	size := 0
-
-	for {
-		buf := make([]byte, 1024)
-		n, err := reader.Read(buf)
-		if err != nil && err != io.EOF {
-			return err
-		}
-		sum = hasher.Sum(buf[:n])
-		size += n
-		if err == io.EOF {
-			break
-		}
+	if _, err := io.Copy(hasher, reader); err != nil {
+		return err
 	}
 
-	marshaledSum := hex.EncodeToString(sum)
+	marshaledSum := fmt.Sprintf("%x", hasher.Sum(nil))
 
-	_, err = request(tracker, []string{"CREATETRACKER", file, strconv.Itoa(size),
+	s, err := reader.Stat()
+	if err != nil {
+		return err
+	}
+	size := s.Size()
+
+	_, err = request(tracker, []string{"CREATETRACKER", file, strconv.FormatInt(size, 10),
 		marshaledSum, config.MyIP.String(), strconv.Itoa(config.Port)})
 
 	return err
