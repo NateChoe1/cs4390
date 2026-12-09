@@ -260,7 +260,7 @@ func DownloadChunk(address string, filename string, start int64, end int64) ([]b
 	}
 
 	// check that the filename is a valid name (cannot have whitespace, angle brackets, newline, or return)
-	if filename == "" || strings.ContainsAny(" \t\r\n<>", filename) {
+	if filename == "" || strings.ContainsAny(filename, " \t\r\n<>") {
 		return nil, fmt.Errorf("invalid filename")
 	}
 
@@ -279,7 +279,7 @@ func DownloadChunk(address string, filename string, start int64, end int64) ([]b
 	// send the request in the correct format (<GET filename start end>)
 	_, err = fmt.Fprintf(conn, "<GET %s %d %d>\n", filename, start, end)
 	if err != nil {
-		fmt.Errorf("Send request: %w", err)
+		return nil, fmt.Errorf("Send request: %w", err)
 	}
 
 	// create a reader to read the response from the peer (look for how many bytes are being sent)
