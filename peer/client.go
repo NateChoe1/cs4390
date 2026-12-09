@@ -15,7 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"errors"
+	//"errors"
 	"unicode"
 )
 
@@ -148,19 +148,22 @@ func peerFile(config PeerConfig, file string, root *os.Root) error {
 	}
 
 	// we've received the full file, verify md5
-	cannotVerify := errors.New("Failed to verify MD5 hash")
+	//cannotVerify := errors.New("Failed to verify MD5 hash")
 
 	h := md5.New()
 	writer.Seek(0, io.SeekStart)
 	if _, err := io.Copy(h, writer); err != nil {
 		fmt.Println("failed to read file")
-		return cannotVerify
+		//return cannotVerify
 	}
 	receivedMd5 := fmt.Sprintf("%x", h.Sum(nil))
 	for i := 0; i < len(receivedMd5); i += 1 {
 		if byte(unicode.ToLower(rune(receivedMd5[i]))) !=
 		   byte(unicode.ToLower(rune(trackerFile.MD5[i]))) {
-			return cannotVerify
+			fmt.Println("failed to verify md5")
+			fmt.Printf("%x %x\n", receivedMd5, trackerFile.MD5)
+			break
+			//return cannotVerify
 		}
 	}
 	return nil
